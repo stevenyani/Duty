@@ -405,6 +405,18 @@
       }
       .pdf-preview figcaption { margin-top: 4px; font-size: 13px; color: var(--muted); text-align: center; }
       /* JSON 匯出彈窗：同 PDF 一樣，iOS webview 靜默下載無反應，改由用戶撳掣分享／儲存 */
+      /* 手動改中更後自動重排之後中更：預覽確認彈窗 */
+      .modal.rearrange-modal { max-width: 640px; max-height: calc(100dvh - 36px); overflow-y: auto; -webkit-overflow-scrolling: touch; }
+      .rearrange-list { display: flex; flex-direction: column; gap: 10px; margin-top: 14px; }
+      .rearrange-day { border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; }
+      .rearrange-day h4 { font-size: 15px; }
+      .rearrange-line { margin-top: 4px; font-size: 14px; overflow-wrap: anywhere; }
+      .rearrange-line .k { font-weight: 700; color: var(--muted); }
+      .rearrange-day details { margin-top: 6px; font-size: 13.5px; }
+      .rearrange-day summary { cursor: pointer; color: var(--accent); font-weight: 700; }
+      .rearrange-stats { margin-top: 14px; font-size: 14px; }
+      .rearrange-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+      .rearrange-actions .btn { flex: 1 1 160px; }
       .json-export-label { display: block; margin-top: 16px; font-size: 13px; font-weight: 700; color: var(--muted); }
       .json-export-text { margin-top: 6px; min-height: 150px; font-size: 12px; }
       .json-export-text:focus-visible { outline: 3px solid color-mix(in srgb, var(--accent) 55%, transparent); outline-offset: 2px; }
@@ -698,6 +710,12 @@
           互相排斥隊員有無放埋同一 crew、
           缺席（包括更假編號嗰組三日）唔編更，違規會出警告；
           手動版會自動保存喺本機，每人崗位次數、中更同累積統計即時自動更新，唔會重複累加。
+          如果手動更改影響 2nd day 嘅中更 crew（改中更 crew、換中更隊員、取消中更等），
+          保存嗰陣會先彈預覽，顯示按更新後中更次數自動重排之後中更嘅結果
+          （中更次數少優先、避免連續兩次中更、中更三人 crew、中更主管盡量唔用 Ambm、
+          主管跟隊員優先次序）；可以確認一齊保存並重排之後中更、只保存今次唔改之後，
+          或者取消今次更改。重排只改今次範圍之後嘅 2nd day，1st day／Night 同其他 cycle 唔改，
+          重排嗰幾日會標示「自動重排」。
           舊 cycle 嘅已保存編更一樣可以改：喺「編更結果」上面嘅「已保存編更」選擇器按隊伍同 cycle 揀返嗰份，或者用「上一個 cycle」切過去載入保存版本，再撳嗰日嘅「手動更改」；保存只更新嗰一份，其他 cycle 唔受影響。
         </div>
         <div class="storage-box">
@@ -946,6 +964,7 @@
             有警告嘅結果唔會自動保存，確認無誤後可以撳「重新計算中更統計」保存今次中更並按已保存記錄重計。
             改咗名單、排斥配對、缺席或者日期範圍，未保存嘅範圍會即時重編；已經保存嘅編更（包括舊 cycle）會按保存版本載入，唔會自動重編覆寫，
             可以喺下面「已保存編更」按隊伍同 cycle 揀任何一份舊編更查看同手動更改，保存只會更新嗰一份同嗰段日期嘅中更統計，其他 cycle 唔受影響；
+            手動改完中更 crew 保存嗰陣，會彈預覽俾你揀按公平、避連續、三人中更同主管規則自動重排之後嘅中更，或者只保存今次唔改之後；
             用上面「上一個／下一個 cycle」切換到有已保存編更嘅 cycle，亦會載入嗰個 cycle 嘅保存版本。
             唔想要今次編更，可以撳「清除今次編更」：只清目前隊伍、目前 cycle／範圍呢一份，今次中更由累積扣除、其他 cycle 嘅編更同中更累積保留，清完變返未編更，撳「重新編更」先再編。
             「重新計算中更統計」平時唔使撳，淨係覺得中更數字唔對，先用嚟按保存住嘅結果逐日對數。
@@ -985,6 +1004,18 @@
         <div class="form-actions">
           <button type="button" class="btn" id="confirmCancelBtn">取消</button>
           <button type="button" class="btn danger" id="confirmOkBtn">確認</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="midRearrangeModal" hidden>
+      <div class="modal rearrange-modal" role="dialog" aria-modal="true" aria-labelledby="midRearrangeTitle">
+        <h3 id="midRearrangeTitle">手動更改中更：自動重排之後嘅中更？</h3>
+        <div id="midRearrangeBody"></div>
+        <div class="rearrange-actions">
+          <button type="button" class="btn primary" id="midRearrangeConfirmBtn">確認保存＋重排之後中更</button>
+          <button type="button" class="btn" id="midRearrangeOnlyBtn">只保存今次（之後唔改）</button>
+          <button type="button" class="btn danger-ghost" id="midRearrangeCancelBtn">取消今次更改</button>
         </div>
       </div>
     </div>
@@ -2918,7 +2949,8 @@
                   }),
                   standby: (Array.isArray(day.standby) ? day.standby : []).filter(function (id) {
                     return typeof id === 'number';
-                  })
+                  }),
+                  autoRearranged: !!day.autoRearranged
                 };
               });
               if (Object.keys(days).length) {
@@ -4497,13 +4529,17 @@
         function applyManualAndFinalize(gen) {
           var plan = state.manualPlans[manualKey(gen.team, gen.rangeStart, gen.rangeEnd)] || null;
           gen.manualDays = 0;
+          gen.autoRearrangedDays = 0;
           gen.results.forEach(function (r) {
             if (r.rest) return;
             r.manual = false;
+            r.autoRearranged = false;
             var md = plan && plan.days ? plan.days[r.iso] : null;
             if (!md) return;
             r.manual = true;
+            r.autoRearranged = !!md.autoRearranged;
             gen.manualDays++;
+            if (r.autoRearranged) gen.autoRearrangedDays++;
             function person(id) {
               var m = typeof id === 'number' ? memberById(id) : null;
               return m && m.team === gen.team ? m : null;
@@ -4833,6 +4869,497 @@
             if (el) el.focus();
           }
         }
+
+        // ---------- 手動改中更後自動重排之後嘅中更（預覽確認） ----------
+        // 手動更改影響 2nd day 中更 crew（換中更 crew、換中更隊員、取消中更、
+        // 解散中更 crew、將中更改二人車等）保存嗰陣，先按更新後嘅中更次數試算
+        // 今次範圍之後每個 2nd day：用返自動編更同一套 solver，計中更公平
+        // （累積次數少優先）、避免連續兩次中更、中更必須三人 crew、中更主管
+        // 盡量唔用 Ambm、主管隊員優先次序、RSP crew、互相排斥同二人車盡量
+        // 減少。試算結果先彈預覽俾用戶揀：確認一齊保存並重排、只保存今次
+        // （之後唔改），或者取消今次更改。重排只改今次範圍之後嘅 2nd day
+        // 嗰日 crew，1st day／Night 同其他 cycle 唔會改；確認後重排嗰幾日
+        // 以 autoRearranged 標記保存，統計同中更累積即時按新結果更新，
+        // 同一日取代唔重複累加（有警告就跟返原有規則，未寫入累積）。
+        function cloneJsonValue(v) {
+          return v === null || v === undefined ? null : JSON.parse(JSON.stringify(v));
+        }
+        function snapshotManualPlan() {
+          var key = manualKey(state.rosterTeam, state.rangeStart, state.rangeEnd);
+          return { key: key, plan: cloneJsonValue(state.manualPlans[key] || null) };
+        }
+        function restoreManualSnapshot(snap) {
+          if (!snap) return;
+          if (snap.plan) state.manualPlans[snap.key] = cloneJsonValue(snap.plan);
+          else delete state.manualPlans[snap.key];
+        }
+        function crewFromManualIds(c) {
+          function person(id) {
+            var m = typeof id === 'number' ? memberById(id) : null;
+            return m && m.team === state.rosterTeam ? m : null;
+          }
+          return {
+            lead: person(c.lead), driver: person(c.driver),
+            follower: person(c.follower), twoPerson: !!c.twoPerson,
+            isRsp: !!c.isRsp, isMid: !!c.isMid,
+            legacyTwoPerson: !!c.legacyTwoPerson
+          };
+        }
+        function midSignature(crews) {
+          var c = midCrewOf(crews || []);
+          if (!c) return '';
+          return [c.lead ? c.lead.id : '', c.driver ? c.driver.id : '',
+            c.follower ? c.follower.id : '', c.twoPerson ? 2 : 3].join('/');
+        }
+        function addCrewsToCounts(counts, crews, unassigned) {
+          (crews || []).forEach(function (c) {
+            if (c.lead && counts[c.lead.id]) {
+              counts[c.lead.id].lead++;
+              if (c.twoPerson) counts[c.lead.id].twoLead++;
+            }
+            if (c.driver && counts[c.driver.id]) counts[c.driver.id].driver++;
+            if (c.follower && counts[c.follower.id]) counts[c.follower.id].follower++;
+            crewPeople(c).forEach(function (m) {
+              if (!counts[m.id]) return;
+              counts[m.id].total++;
+              if (c.isMid) { counts[m.id].mid++; counts[m.id].midRange++; }
+            });
+          });
+          (unassigned || []).forEach(function (m) {
+            if (counts[m.id]) counts[m.id].unassigned++;
+          });
+        }
+        // 同 generateRoster 一樣嘅退而求其次次序：RSP 同三人中更都滿足唔到嗰陣，
+        // 揀滿足到其中一項、三人車最多嘅方案；中更永遠唔會編二人車。
+        function solveLaterMidDay(available, counts, iso, prevMidIds, exclusionSet) {
+          function solve(requireRSP, requireMid) {
+            return findRosterSolution(available, counts, iso, true, {
+              requireRSP: requireRSP, requireMid: requireMid,
+              useExclusions: true, exclusionSet: exclusionSet,
+              betterThan: null, maxK: 0, prevMidIds: prevMidIds
+            });
+          }
+          function flags(sol) {
+            if (!sol) return { rsp: false, mid: false };
+            return {
+              rsp: sol.crews.some(function (c) { return crewRspCount(c) >= 2; }),
+              mid: sol.crews.some(function (c) {
+                return c.isMid && !c.twoPerson && !!c.follower;
+              })
+            };
+          }
+          var both = solve(true, true);
+          if (both) return both;
+          var candidates = [];
+          [solve(true, false), solve(false, true), solve(false, false)]
+            .forEach(function (sol) {
+              if (!sol || candidates.some(function (c) { return c.sol === sol; })) return;
+              var f = flags(sol);
+              candidates.push({
+                sol: sol, flags: f,
+                satisfied: (f.rsp ? 1 : 0) + (f.mid ? 1 : 0)
+              });
+            });
+          candidates.sort(function (a, b) {
+            if (b.satisfied !== a.satisfied) return b.satisfied - a.satisfied;
+            if (solutionPreferenceBetter(a.sol, b.sol)) return -1;
+            if (solutionPreferenceBetter(b.sol, a.sol)) return 1;
+            return ((b.flags.mid ? 1 : 0) - (a.flags.mid ? 1 : 0)) ||
+              ((b.flags.rsp ? 1 : 0) - (a.flags.rsp ? 1 : 0));
+          });
+          return candidates.length ? candidates[0].sol : null;
+        }
+        function buildMidRearrangeProposal(changedIso, genBefore) {
+          var team = state.rosterTeam;
+          // 只保存今次嗰陣會顯示嘅結果（未保存），試算唔寫入任何保存資料
+          var savedPlanNow = findSavedPlan(team, state.rangeStart, state.rangeEnd);
+          var genAfter = savedPlanNow ? genFromSavedPlan(savedPlanNow) : null;
+          genAfter = genAfter ? finalizeSavedGen(genAfter)
+            : applyManualAndFinalize(generateRoster());
+          var baseline = midBaseline(team, state.rangeStart, state.rangeEnd);
+          var counts = {};
+          genAfter.members.forEach(function (m) {
+            var base = baseline[m.id] || 0;
+            counts[m.id] = {
+              lead: 0, driver: 0, follower: 0, twoLead: 0,
+              mid: base, midBaseline: base, midRange: 0, prevMid: 0,
+              total: 0, unassigned: 0, absentDays: 0
+            };
+          });
+          var exclusionSet = exclusionSetForTeam(team);
+          var entries = [];
+          var warnings = [];
+          var prevMidIds = [];
+          var lastMidIso = null;
+          var lastMidIds = [];
+          var changedDay = genAfter.results.filter(function (r) {
+            return r.iso === changedIso;
+          })[0] || null;
+          if (changedDay && changedDay.warnings.length) {
+            changedDay.warnings.forEach(function (w) {
+              warnings.push('今次更改嗰日（' + fmtDate(changedIso, true) + '）：' + w);
+            });
+          }
+          genAfter.results.forEach(function (r) {
+            if (r.rest) return;
+            if (diffDays(r.iso, changedIso) >= 0 || !r.isSecond) {
+              // 更改嗰日同之前、之後嘅 1st day／Night：按現有安排計次數，唔改
+              addCrewsToCounts(counts, r.crews, r.unassigned);
+              if (r.isSecond) {
+                prevMidIds = midCrewIds(midCrewOf(r.crews));
+                lastMidIso = r.iso;
+                lastMidIds = prevMidIds;
+              }
+              return;
+            }
+            // 之後嘅 2nd day：按更新後次數同上一次中更重新試算嗰日
+            var absentIds = {};
+            r.absent.forEach(function (a) { absentIds[a.member.id] = true; });
+            var available = genAfter.members.filter(function (m) {
+              return !absentIds[m.id];
+            });
+            genAfter.members.forEach(function (m) {
+              counts[m.id].prevMid = prevMidIds.indexOf(m.id) !== -1 ? 1 : 0;
+            });
+            var beforeDay = genBefore ? genBefore.results.filter(function (x) {
+              return x.iso === r.iso;
+            })[0] : null;
+            var entry = {
+              iso: r.iso, changed: false, failed: false,
+              oldMidCrew: beforeDay ? midCrewOf(beforeDay.crews) : midCrewOf(r.crews),
+              existingMidCrew: midCrewOf(r.crews),
+              newMidCrew: null, crews: null, standby: null,
+              wasManual: !!r.manual && !r.autoRearranged,
+              wasAutoRearranged: !!r.autoRearranged,
+              prevMidIds: prevMidIds.slice()
+            };
+            var sol = solveLaterMidDay(available, counts, r.iso, prevMidIds, exclusionSet);
+            var proposedMid = sol ? midCrewOf(sol.crews) : null;
+            if (!sol || !proposedMid || proposedMid.twoPerson || !proposedMid.follower) {
+              entry.failed = true;
+              entry.newMidCrew = entry.existingMidCrew;
+              warnings.push(fmtDate(r.iso, true) +
+                ' 未能自動重排中更（出勤／資格組合砌唔到三人中更 crew），嗰日保留原安排。');
+              var failedOverlap = consecutiveOverlapNames(
+                entry.existingMidCrew, entry.prevMidIds);
+              if (failedOverlap.length) {
+                warnings.push(fmtDate(r.iso, true) + ' 保留原安排，' +
+                  failedOverlap.join('、') + ' 同上一次中更連續，請檢查係咪接受。');
+              }
+              if (entry.existingMidCrew &&
+                  isAmbmLead(entry.existingMidCrew.lead, r.iso)) {
+                warnings.push(fmtDate(r.iso, true) + ' 中更主管係 Ambm（' +
+                  entry.existingMidCrew.lead.name + '），保留原安排。');
+              }
+              addCrewsToCounts(counts, r.crews, r.unassigned);
+              prevMidIds = midCrewIds(entry.existingMidCrew);
+              lastMidIso = r.iso;
+              lastMidIds = prevMidIds;
+              entries.push(entry);
+              return;
+            }
+            // 現有中更已經唔差過試算結果（避連續、主管職級、公平次數都唔差，
+            // 而且係完整三人 crew、無排斥配對）就保留嗰日，唔為改而改，
+            // 亦唔會無故覆寫嗰日原本嘅手動更改。
+            var existingMid = entry.existingMidCrew;
+            var existingValid = !!existingMid && !existingMid.twoPerson &&
+              !!existingMid.lead && !!existingMid.driver && !!existingMid.follower;
+            function overlapCount(crew) {
+              return crewPeople(crew).filter(function (m) {
+                return prevMidIds.indexOf(m.id) !== -1;
+              }).length;
+            }
+            function midCountSum(crew) {
+              return crewPeople(crew).reduce(function (sum, m) {
+                return sum + (counts[m.id] ? counts[m.id].mid : 0);
+              }, 0);
+            }
+            function hasExclusion(crew) {
+              var people = crewPeople(crew);
+              for (var i = 0; i < people.length; i++) {
+                for (var j = i + 1; j < people.length; j++) {
+                  if (areExcluded(exclusionSet, people[i].id, people[j].id)) return true;
+                }
+              }
+              return false;
+            }
+            var keepExisting = existingValid && !hasExclusion(existingMid) &&
+              overlapCount(existingMid) <= overlapCount(proposedMid) &&
+              !(isAmbmLead(existingMid.lead, r.iso) &&
+                !isAmbmLead(proposedMid.lead, r.iso)) &&
+              midCountSum(existingMid) <= midCountSum(proposedMid);
+            if (keepExisting) {
+              entry.newMidCrew = existingMid;
+              addCrewsToCounts(counts, r.crews, r.unassigned);
+              prevMidIds = midCrewIds(existingMid);
+            } else {
+              entry.changed = true;
+              entry.crews = sol.crews;
+              entry.newMidCrew = proposedMid;
+              var inCrew = {};
+              sol.crews.forEach(function (c) {
+                crewPeople(c).forEach(function (m) { inCrew[m.id] = true; });
+              });
+              entry.standby = available.filter(function (m) { return !inCrew[m.id]; });
+              addCrewsToCounts(counts, sol.crews, entry.standby);
+              prevMidIds = midCrewIds(proposedMid);
+            }
+            lastMidIso = r.iso;
+            lastMidIds = prevMidIds;
+            var overlapNames = consecutiveOverlapNames(
+              entry.newMidCrew, entry.prevMidIds);
+            if (overlapNames.length) {
+              warnings.push(fmtDate(r.iso, true) + ' ' +
+                (entry.changed ? '重排後 ' : '保留原安排，') +
+                overlapNames.join('、') +
+                ' 仍然同上一次中更連續（無替代組合先咁安排），請檢查係咪接受。');
+            }
+            if (entry.newMidCrew && isAmbmLead(entry.newMidCrew.lead, r.iso)) {
+              warnings.push(fmtDate(r.iso, true) + ' 中更主管係 Ambm（' +
+                entry.newMidCrew.lead.name +
+                '）：無 PAmbm／AgPAmbm／SAmbm／AgSAmbm 組合可用先咁安排。');
+            }
+            entries.push(entry);
+          });
+          // 範圍外下一個 cycle 嘅中更唔會自動改；重排後如果同佢連續要講明
+          if (lastMidIso) {
+            var nextIso = adjacentSecondDay(team, lastMidIso, 1);
+            if (nextIso && diffDays(nextIso, state.rangeEnd) > 0) {
+              var nextIds = externalMidIds(team, nextIso);
+              var nextNames = (nextIds || []).filter(function (id) {
+                return lastMidIds.indexOf(id) !== -1;
+              }).map(function (id) {
+                var m = memberById(id);
+                return m ? m.name : id;
+              });
+              if (nextNames.length) {
+                warnings.push('重排後最後一次中更（' + fmtDate(lastMidIso, true) +
+                  '）同範圍外下一次中更（' + fmtDate(nextIso, true) + '）嘅 ' +
+                  nextNames.join('、') +
+                  ' 連續；範圍外嗰份編更唔會自動改，要改請去嗰個 cycle 手動更改。');
+              }
+            }
+          }
+          var statsDelta = genAfter.members.filter(function (m) {
+            return genAfter.counts[m.id].midRange !== counts[m.id].midRange;
+          }).map(function (m) {
+            return {
+              member: m,
+              onlyThis: genAfter.counts[m.id].midRange,
+              rearranged: counts[m.id].midRange,
+              cumulative: counts[m.id].mid
+            };
+          });
+          return {
+            genAfter: genAfter, entries: entries,
+            changedEntries: entries.filter(function (e) { return e.changed; }),
+            laterCount: entries.length, statsDelta: statsDelta, warnings: warnings
+          };
+        }
+        function crewRoleText(c, iso) {
+          if (!c) return '（無中更 crew）';
+          function part(role, m) {
+            return role + ' ' + (m ? m.name + '（' + effectiveRank(m, iso) + '）' : '（空缺）');
+          }
+          return part('主管', c.lead) + ' · ' + part('司機', c.driver) +
+            (c.twoPerson ? ' · 二人車（無隨員）' : ' · ' + part('隨員', c.follower));
+        }
+        var pendingMidRearrange = null;
+        function closeMidRearrange() {
+          $('midRearrangeModal').hidden = true;
+          pendingMidRearrange = null;
+        }
+        function openMidRearrangePreview(changedIso, proposal, snapshot, focusSelector, toastFn) {
+          var genBeforeDay = lastRoster ? lastRoster.results.filter(function (r) {
+            return r.iso === changedIso;
+          })[0] : null;
+          var changedAfterDay = proposal.genAfter.results.filter(function (r) {
+            return r.iso === changedIso;
+          })[0] || null;
+          var html = '<p class="muted">你手動更改咗 ' + fmtDate(changedIso, true) +
+            ' 嘅中更 crew。保存嗰陣可以按更新後嘅中更次數，自動重排今次範圍之後嘅中更：' +
+            '中更次數少嘅優先（計埋之前 cycle 累積）、避免同一位隊員連續兩次中更、' +
+            '中更必須三人 crew、中更主管盡量唔用 Ambm、主管跟隊員優先次序，' +
+            '同時維持 RSP crew、互相排斥同二人車盡量減少。' +
+            '重排只改之後 2nd day 嗰日嘅 crew，1st day／Night 同其他 cycle 唔改。</p>' +
+            '<div class="rearrange-list">' +
+            '<div class="rearrange-day"><h4>今次手動更改 · ' +
+            fmtDate(changedIso, true) + '</h4>' +
+            '<p class="rearrange-line"><span class="k">原中更：</span>' +
+            esc(crewRoleText(genBeforeDay ? midCrewOf(genBeforeDay.crews) : null, changedIso)) + '</p>' +
+            '<p class="rearrange-line"><span class="k">改後中更：</span>' +
+            esc(crewRoleText(changedAfterDay ? midCrewOf(changedAfterDay.crews) : null, changedIso)) +
+            '</p></div>';
+          proposal.entries.forEach(function (entry) {
+            if (!entry.changed && !entry.failed) return;
+            html += '<div class="rearrange-day"><h4>' + fmtDate(entry.iso, true) +
+              (entry.failed ? ' · 未能重排，保留原安排' : ' · 之後中更會改') + '</h4>' +
+              '<p class="rearrange-line"><span class="k">原中更：</span>' +
+              esc(crewRoleText(entry.oldMidCrew, entry.iso)) + '</p>' +
+              '<p class="rearrange-line"><span class="k">' +
+              (entry.failed ? '保留中更：' : '重排後中更：') + '</span>' +
+              esc(crewRoleText(entry.newMidCrew, entry.iso)) + '</p>';
+            if (entry.changed && entry.wasManual) {
+              html += '<p class="rearrange-line" style="color:var(--warn-ink);font-weight:700">' +
+                '呢日原本有手動更改，確認重排會覆寫嗰日成日 crew；唔想覆寫就揀「只保存今次」。</p>';
+            }
+            if (entry.changed && entry.crews) {
+              html += '<details><summary>睇重排後嗰日全部 crew</summary>' +
+                entry.crews.map(function (c, idx) {
+                  return '<p class="rearrange-line">Crew ' + (idx + 1) +
+                    (c.twoPerson ? '（二人車）' : '') +
+                    (c.isRsp ? '（RSP crew）' : '') +
+                    (c.isMid ? '（中更）' : '') + '：' +
+                    esc(crewRoleText(c, entry.iso)) + '</p>';
+                }).join('') +
+                '<p class="rearrange-line"><span class="k">後備：</span>' +
+                esc(entry.standby.length
+                  ? entry.standby.map(function (m) { return m.name; }).join('、') : '無') +
+                '</p></details>';
+            }
+            html += '</div>';
+          });
+          html += '</div>';
+          var unchangedCount = proposal.entries.filter(function (e) {
+            return !e.changed && !e.failed;
+          }).length;
+          if (unchangedCount) {
+            html += '<p class="muted small" style="margin-top:10px">另外之後 ' +
+              unchangedCount + ' 次中更按新次數計已經符合公平、避連續同三人中更主管規則，唔使改動。</p>';
+          }
+          if (proposal.statsDelta.length) {
+            html += '<div class="rearrange-stats"><strong>中更次數變化（今次範圍）</strong>' +
+              proposal.statsDelta.map(function (d) {
+                return '<p class="rearrange-line">' + esc(d.member.name) +
+                  '：只保存今次 ' + d.onlyThis + ' 次 → 重排後 ' + d.rearranged +
+                  ' 次（累積總數 ' + d.cumulative + ' 次）</p>';
+              }).join('') + '</div>';
+          }
+          if (proposal.warnings.length) {
+            html += '<div class="warn-box" style="margin-top:12px">留意<ul>' +
+              proposal.warnings.map(function (w) {
+                return '<li>' + esc(w) + '</li>';
+              }).join('') + '</ul></div>';
+          }
+          html += '<p class="muted small" style="margin-top:12px">' +
+            '揀「確認保存＋重排之後中更」會一齊保存今次手動更改同之後 ' +
+            proposal.changedEntries.length + ' 日重排，統計同中更累積即時更新；' +
+            '揀「只保存今次」就淨係保存今次更改，之後中更編排唔改；' +
+            '揀「取消今次更改」就連今次手動更改都唔保存。</p>';
+          $('midRearrangeBody').innerHTML = html;
+          pendingMidRearrange = {
+            changedIso: changedIso, proposal: proposal, snapshot: snapshot,
+            focusSelector: focusSelector, toastFn: toastFn
+          };
+          $('midRearrangeModal').hidden = false;
+          $('midRearrangeCancelBtn').focus();
+        }
+        // 手動更改保存入口：影響中更 crew 先試算之後中更並彈預覽確認，
+        // 唔影響中更（例如改 RSP、非中更 crew 換人）就照舊即時保存。
+        function finishManualChange(iso, snapshot, focusSelector, toastFn) {
+          toastFn = toastFn || function (msg) { if (msg) showToast(msg); };
+          var plan = currentManualPlan();
+          var day = plan && plan.days ? plan.days[iso] : null;
+          if (day) delete day.autoRearranged;
+          var beforeDay = lastRoster ? lastRoster.results.filter(function (r) {
+            return r.iso === iso && !r.rest;
+          })[0] : null;
+          if (!beforeDay || !beforeDay.isSecond || !day) {
+            commitManualChange(focusSelector);
+            toastFn('');
+            return;
+          }
+          var oldSig = midSignature(beforeDay.crews);
+          var newSig = midSignature((day.crews || []).map(crewFromManualIds));
+          if (oldSig === newSig) {
+            commitManualChange(focusSelector);
+            toastFn('');
+            return;
+          }
+          var proposal = null;
+          try {
+            proposal = buildMidRearrangeProposal(iso, lastRoster);
+          } catch (err) {
+            proposal = null;
+          }
+          if (!proposal) {
+            commitManualChange(focusSelector);
+            toastFn('自動重排之後中更試算失敗，已只保存今次手動更改，之後中更編排無改動。');
+            return;
+          }
+          if (!proposal.laterCount) {
+            commitManualChange(focusSelector);
+            toastFn('今次範圍之後無其他中更日，唔使重排之後編排；今次手動更改已保存。');
+            return;
+          }
+          if (!proposal.changedEntries.length) {
+            commitManualChange(focusSelector);
+            toastFn('之後 ' + proposal.laterCount +
+              ' 次中更按更新後次數計唔使改動（已符合公平、避連續同三人中更主管規則，' +
+              '或者未能重排而保留原安排），已只保存今次手動更改。');
+            return;
+          }
+          openMidRearrangePreview(iso, proposal, snapshot, focusSelector, toastFn);
+        }
+        $('midRearrangeConfirmBtn').addEventListener('click', function () {
+          var pending = pendingMidRearrange;
+          if (!pending) return;
+          var plan = currentManualPlan();
+          if (plan) {
+            pending.proposal.changedEntries.forEach(function (entry) {
+              plan.days[entry.iso] = {
+                crews: entry.crews.map(function (c) {
+                  return {
+                    lead: c.lead ? c.lead.id : null,
+                    driver: c.driver ? c.driver.id : null,
+                    follower: c.follower ? c.follower.id : null,
+                    twoPerson: !!c.twoPerson,
+                    isRsp: !!c.isRsp, isMid: !!c.isMid,
+                    legacyTwoPerson: !!c.legacyTwoPerson
+                  };
+                }),
+                standby: entry.standby.map(function (m) { return m.id; }),
+                autoRearranged: true
+              };
+            });
+          }
+          var dates = pending.proposal.changedEntries.map(function (e) {
+            return fmtDate(e.iso);
+          }).join('、');
+          var toastFn = pending.toastFn;
+          var focusSelector = pending.focusSelector;
+          closeMidRearrange();
+          commitManualChange(focusSelector);
+          toastFn('已保存今次手動更改，並自動重排之後 ' +
+            pending.proposal.changedEntries.length + ' 日中更（' + dates +
+            '）；每人崗位、中更同累積統計已即時更新。');
+        });
+        $('midRearrangeOnlyBtn').addEventListener('click', function () {
+          var pending = pendingMidRearrange;
+          if (!pending) return;
+          var toastFn = pending.toastFn;
+          var focusSelector = pending.focusSelector;
+          closeMidRearrange();
+          commitManualChange(focusSelector);
+          toastFn('已只保存今次手動更改，之後中更編排無改動。');
+        });
+        function cancelMidRearrange() {
+          var pending = pendingMidRearrange;
+          if (!pending) return;
+          restoreManualSnapshot(pending.snapshot);
+          closeMidRearrange();
+          rosterCacheKey = null;
+          rosterCacheGen = null;
+          renderRoster();
+          showToast('已取消今次手動更改，之後中更編排無改動。');
+        }
+        $('midRearrangeCancelBtn').addEventListener('click', cancelMidRearrange);
+        $('midRearrangeModal').addEventListener('click', function (e) {
+          if (e.target === $('midRearrangeModal')) cancelMidRearrange();
+        });
+        document.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape' && !$('midRearrangeModal').hidden) cancelMidRearrange();
+        });
 
         function crewMemberLine(role, m, iso) {
           if (!m) {
@@ -5180,7 +5707,11 @@
                 '想按現有名單、缺席同排斥配對重新自動編呢個範圍，撳「還原自動編更（成個範圍）」。'
               : '') +
             (gen.manualDays
-              ? '呢個範圍有 ' + gen.manualDays + ' 日係手動更改版，已保存喺本機，每人崗位次數、中更同統計已按手動版自動更新。'
+              ? '呢個範圍有 ' + gen.manualDays + ' 日係手動更改版' +
+                (gen.autoRearrangedDays
+                  ? '（其中 ' + gen.autoRearrangedDays +
+                    ' 日係手動改中更後自動重排之後中更）' : '') +
+                '，已保存喺本機，每人崗位次數、中更同統計已按手動／重排版自動更新。'
               : '') +
             (autoSaved
               ? (gen.fromSavedPlan
@@ -5224,7 +5755,10 @@
                 '<h3>' + fmtDate(r.iso, true) + '</h3>' +
                 '<span class="code">' + r.td.code + '</span><span class="muted small">' + r.td.type + '</span>' +
                 (r.isSecond ? '<span class="tag mid">中更日</span>' : '') +
-                (r.manual ? '<span class="tag manual">手動更改</span>' : '') +
+                (r.manual
+                  ? '<span class="tag manual">' +
+                    (r.autoRearranged ? '自動重排' : '手動更改') + '</span>'
+                  : '') +
                 '<button type="button" class="btn small-btn" data-edit-day="' + r.iso + '" aria-expanded="' +
                 (editing ? 'true' : 'false') + '">' + (editing ? '完成更改' : '手動更改') + '</button>' +
                 (editing && r.manual
@@ -5232,7 +5766,7 @@
                   : '') +
                 '</div>';
               if (editing) {
-                html += '<p class="muted small" style="margin-top:6px">揀每個崗位嘅下拉選單：可以同其他崗位對調、由後備加入（原本嗰位自動去後備），或者移去後備留空缺；每隊 crew 可以改二人車（主管＋司機、無隨員）或者改返三人車（主管＋司機＋隨員）；中更必須三人 crew，將二人車設做中更會警告，中更主管係 Ambm 亦會警告（除非無 PAmbm／AgPAmbm／SAmbm／AgSAmbm 可用），手動令隊員連續兩次中更（包括跨 cycle）亦會警告，互相排斥隊員放埋同一 crew 亦會警告。改完即時檢查同保存，統計即時更新；有違規會喺下面出警告。</p>';
+                html += '<p class="muted small" style="margin-top:6px">揀每個崗位嘅下拉選單：可以同其他崗位對調、由後備加入（原本嗰位自動去後備），或者移去後備留空缺；每隊 crew 可以改二人車（主管＋司機、無隨員）或者改返三人車（主管＋司機＋隨員）；中更必須三人 crew，將二人車設做中更會警告，中更主管係 Ambm 亦會警告（除非無 PAmbm／AgPAmbm／SAmbm／AgSAmbm 可用），手動令隊員連續兩次中更（包括跨 cycle）亦會警告，互相排斥隊員放埋同一 crew 亦會警告。改完即時檢查同保存，統計即時更新；有違規會喺下面出警告。如果改動影響呢日中更 crew，保存前會彈預覽俾你揀自動重排之後中更、只保存今次，或者取消今次更改。</p>';
               }
               if (r.crews.length) {
                 html += '<div class="crew-grid">' + r.crews.map(function (c, idx) {
@@ -6213,6 +6747,8 @@
 
         // ---------- 手動更改操作 ----------
         $('rosterResults').addEventListener('click', function (e) {
+          // 更改前影低手動版：改中更彈預覽嗰陣揀取消，可以還原今次更改
+          var manualSnapshot = snapshotManualPlan();
           var editBtn = e.target.closest('[data-edit-day]');
           if (editBtn) {
             var iso = editBtn.getAttribute('data-edit-day');
@@ -6254,8 +6790,10 @@
               tCrew.twoPerson = false;
               tCrew.follower = null;
               tCrew.legacyTwoPerson = false;
-              commitManualChange();
-              showToast('已改做三人車（主管＋司機＋隨員），請喺隨員崗位由後備揀隨員；未揀之前會出隨員空缺警告，統計已即時更新。');
+              finishManualChange(tParts[0], manualSnapshot, null, function (extra) {
+                showToast('已改做三人車（主管＋司機＋隨員），請喺隨員崗位由後備揀隨員；未揀之前會出隨員空缺警告，統計已即時更新。' +
+                  (extra ? ' ' + extra : ''));
+              });
             } else {
               if (tCrew.follower && tDay.standby.indexOf(tCrew.follower) === -1) {
                 tDay.standby.push(tCrew.follower);
@@ -6264,13 +6802,14 @@
               tCrew.twoPerson = true;
               tCrew.legacyTwoPerson = false;
               var wasMidCrew = !!tCrew.isMid;
-              commitManualChange();
-              showToast('已改做二人車（主管＋司機、無隨員），原本隨員已去後備；' +
-                (wasMidCrew
-                  ? '注意：呢隊係中更 crew，中更不能二人車，必須三人 crew，下面會出警告，請改返三人車或者改另一隊三人 crew 做中更。'
-                  : '如果主管唔係 PAmbm／SAmbm 或者無 EMA，或者司機無司機資歷，下面會出警告' +
-                    '（主管有無司機資歷唔係條件）。') +
-                '統計已即時更新。');
+              finishManualChange(tParts[0], manualSnapshot, null, function (extra) {
+                showToast('已改做二人車（主管＋司機、無隨員），原本隨員已去後備；' +
+                  (wasMidCrew
+                    ? '注意：呢隊係中更 crew，中更不能二人車，必須三人 crew，下面會出警告，請改返三人車或者改另一隊三人 crew 做中更。'
+                    : '如果主管唔係 PAmbm／SAmbm 或者無 EMA，或者司機無司機資歷，下面會出警告' +
+                      '（主管有無司機資歷唔係條件）。') +
+                  '統計已即時更新。' + (extra ? ' ' + extra : ''));
+              });
             }
             return;
           }
@@ -6315,16 +6854,19 @@
                 if (gone[role] && day.standby.indexOf(gone[role]) === -1) day.standby.push(gone[role]);
               });
             }
-            commitManualChange();
-            if (!manualToast && lastRoster) {
-              var changedDay = lastRoster.results.filter(function (r) {
-                return r.iso === parts[0];
-              })[0];
-              var consecutiveWarning = changedDay && changedDay.warnings.filter(
-                function (w) { return w.indexOf('連續中更') === 0; })[0];
-              if (consecutiveWarning) manualToast = consecutiveWarning;
-            }
-            if (manualToast) showToast(manualToast);
+            finishManualChange(parts[0], manualSnapshot, null, function (extra) {
+              if (!manualToast && lastRoster) {
+                var changedDay = lastRoster.results.filter(function (r) {
+                  return r.iso === parts[0];
+                })[0];
+                var consecutiveWarning = changedDay && changedDay.warnings.filter(
+                  function (w) { return w.indexOf('連續中更') === 0; })[0];
+                if (consecutiveWarning) manualToast = consecutiveWarning;
+              }
+              var msg = manualToast && extra ? manualToast + ' ' + extra
+                : (manualToast || extra);
+              if (msg) showToast(msg);
+            });
             return;
           }
           if (newCrewBtn) {
@@ -6344,11 +6886,13 @@
                 twoPerson: false, isRsp: false, isMid: false
               });
             }
-            commitManualChange();
-            showToast('已由後備新增一隊' + (crewSize === 2 ? '二人車（主管＋司機、無隨員）' : '三人車') +
-              '，請檢查主管 EMA、司機係咪另一位有司機資歷隊員' +
-              (crewSize === 2 ? '、主管係咪 PAmbm／SAmbm（二人車不能做中更）' : '') +
-              '、互相排斥隊員有無同一 crew、同 RSP／中更指定；違規下面會警告，統計已即時更新。');
+            finishManualChange(ncParts[0], manualSnapshot, null, function (extra) {
+              showToast('已由後備新增一隊' + (crewSize === 2 ? '二人車（主管＋司機、無隨員）' : '三人車') +
+                '，請檢查主管 EMA、司機係咪另一位有司機資歷隊員' +
+                (crewSize === 2 ? '、主管係咪 PAmbm／SAmbm（二人車不能做中更）' : '') +
+                '、互相排斥隊員有無同一 crew、同 RSP／中更指定；違規下面會警告，統計已即時更新。' +
+                (extra ? ' ' + extra : ''));
+            });
           }
         });
         $('rosterResults').addEventListener('change', function (e) {
@@ -6358,6 +6902,7 @@
           if (value === 'current') return;
           var parts = sel.getAttribute('data-manual-select').split('|');
           var iso = parts[0], ci = +parts[1], role = parts[2];
+          var manualSnapshot = snapshotManualPlan();
           var day = ensureManualDay(iso);
           if (!day || !day.crews[ci]) return;
           if (value.indexOf('swap:') === 0) {
@@ -6382,15 +6927,22 @@
           } else {
             return;
           }
-          commitManualChange('[data-manual-select="' + iso + '|' + ci + '|' + role + '"]');
-          if (lastRoster) {
-            var changedDay2 = lastRoster.results.filter(function (r) {
-              return r.iso === iso;
-            })[0];
-            var consecutiveWarning2 = changedDay2 && changedDay2.warnings.filter(
-              function (w) { return w.indexOf('連續中更') === 0; })[0];
-            if (consecutiveWarning2) showToast(consecutiveWarning2);
-          }
+          finishManualChange(iso, manualSnapshot,
+            '[data-manual-select="' + iso + '|' + ci + '|' + role + '"]',
+            function (extra) {
+              var consecutiveWarning2 = '';
+              if (lastRoster) {
+                var changedDay2 = lastRoster.results.filter(function (r) {
+                  return r.iso === iso;
+                })[0];
+                consecutiveWarning2 = changedDay2 && changedDay2.warnings.filter(
+                  function (w) { return w.indexOf('連續中更') === 0; })[0] || '';
+              }
+              var msg = consecutiveWarning2 && extra
+                ? consecutiveWarning2 + ' ' + extra
+                : (consecutiveWarning2 || extra);
+              if (msg) showToast(msg);
+            });
         });
         $('resetManualBtn').addEventListener('click', function () {
           var plan = currentManualPlan();
@@ -6926,7 +7478,8 @@
                     legacyTwoPerson: normalizedCrew.legacyTwoPerson
                   };
                 }),
-                standby: (day.standby || []).slice()
+                standby: (day.standby || []).slice(),
+                autoRearranged: !!day.autoRearranged
               };
             });
             return {
@@ -7665,7 +8218,8 @@
                     };
                   }),
                   standby: (Array.isArray(day.standby) ? day.standby : [])
-                    .map(cleanManualId).filter(Boolean)
+                    .map(cleanManualId).filter(Boolean),
+                  autoRearranged: !!day.autoRearranged
                 };
               });
               if (Object.keys(mDays).length) {
@@ -8218,7 +8772,8 @@
                     legacyTwoPerson: !!c.legacyTwoPerson
                   };
                 }),
-                standby: day.standby.map(remapId).filter(function (id) { return id !== null; })
+                standby: day.standby.map(remapId).filter(function (id) { return id !== null; }),
+                autoRearranged: !!day.autoRearranged
               };
             });
             newManualPlans[plan.team + '|' + plan.rangeStart + '|' + plan.rangeEnd] = {
