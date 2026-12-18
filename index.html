@@ -917,6 +917,10 @@
           <p class="muted small">
             放更假、放 SVL、上 course、出勤嘅人，揀返隊員、類型同日期範圍，嗰啲日子就唔會編入 crew。
             同一個人可以加多段缺席。已設定更假編號嘅隊員，嗰個編號更組三日會自動當更假缺席，唔使再喺呢度加。
+            編完更之後先新增、修改或者刪除缺席（例如之後先知某位隊員某段日子上堂或者放假），
+            如果影響已保存編更，會先彈預覽俾你確認：受影響嗰日同之後嘅更會按全部編更規則自動重新編，
+            受影響日之前嘅編更保留唔改，統計同中更累積會跟住更新；你亦可以揀只保存缺席、唔重編，
+            之後喺編更結果上面嘅提示再按現有缺席重編，或者取消今次缺席更改。
           </p>
           <form class="class-form" id="absenceForm" novalidate>
             <div class="field">
@@ -962,7 +966,8 @@
             編新 cycle 時中更次數少嘅人優先，統計會同時顯示今次範圍次數同累積總數。
             無警告嘅編更結果會自動按日期保存到本機累積（同一日重編會取代舊記錄，唔會重複累加）；
             有警告嘅結果唔會自動保存，確認無誤後可以撳「重新計算中更統計」保存今次中更並按已保存記錄重計。
-            改咗名單、排斥配對、缺席或者日期範圍，未保存嘅範圍會即時重編；已經保存嘅編更（包括舊 cycle）會按保存版本載入，唔會自動重編覆寫，
+            改咗名單、排斥配對或者日期範圍，未保存嘅範圍會即時重編；已經保存嘅編更（包括舊 cycle）會按保存版本載入，唔會自動重編覆寫，
+            但編更後新增、修改或者刪除缺席影響已保存編更嗰陣，會彈預覽俾你確認自動重編受影響日及之後（之前保留），或者只保存缺席唔重編；
             可以喺下面「已保存編更」按隊伍同 cycle 揀任何一份舊編更查看同手動更改，保存只會更新嗰一份同嗰段日期嘅中更統計，其他 cycle 唔受影響；
             手動改完中更 crew 保存嗰陣，會彈預覽俾你揀按公平、避連續、三人中更同主管規則自動重排之後嘅中更，或者只保存今次唔改之後；
             用上面「上一個／下一個 cycle」切換到有已保存編更嘅 cycle，亦會載入嗰個 cycle 嘅保存版本。
@@ -986,6 +991,7 @@
             <button type="button" class="btn small-btn danger-ghost" data-action="clear-current" id="clearCurrentBtn" disabled>清除今次編更</button>
           </div>
           <p class="muted small" id="midSaveStatus"></p>
+          <div id="absenceSyncBar"></div>
           <div id="rosterSummary"></div>
           <div id="rosterResults"></div>
           <h3 style="margin-top:20px">每人統計</h3>
@@ -1016,6 +1022,18 @@
           <button type="button" class="btn primary" id="midRearrangeConfirmBtn">確認保存＋重排之後中更</button>
           <button type="button" class="btn" id="midRearrangeOnlyBtn">只保存今次（之後唔改）</button>
           <button type="button" class="btn danger-ghost" id="midRearrangeCancelBtn">取消今次更改</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="absenceRearrangeModal" hidden>
+      <div class="modal rearrange-modal" role="dialog" aria-modal="true" aria-labelledby="absenceRearrangeTitle">
+        <h3 id="absenceRearrangeTitle">缺席更改：自動重編受影響日及之後？</h3>
+        <div id="absenceRearrangeBody"></div>
+        <div class="rearrange-actions">
+          <button type="button" class="btn primary" id="absenceRearrangeConfirmBtn">確認保存＋自動重編受影響日及之後</button>
+          <button type="button" class="btn" id="absenceRearrangeOnlyBtn">只保存缺席，唔重編</button>
+          <button type="button" class="btn danger-ghost" id="absenceRearrangeCancelBtn">取消今次缺席更改</button>
         </div>
       </div>
     </div>
@@ -3123,8 +3141,16 @@
               if (p.team === plan.team && p.rangeStart === plan.rangeStart &&
                   p.rangeEnd === plan.rangeEnd) planIdx = idx;
             });
+            var newPlanId = plan.id;
+            if (planIdx === -1 && state.savedPlans.some(function (p) {
+              return p.id === newPlanId;
+            })) {
+              newPlanId = state.savedPlans.reduce(function (mx, p) {
+                return Math.max(mx, typeof p.id === 'number' ? p.id : 0);
+              }, 0) + 1;
+            }
             var planRecord = {
-              id: planIdx >= 0 ? state.savedPlans[planIdx].id : plan.id,
+              id: planIdx >= 0 ? state.savedPlans[planIdx].id : newPlanId,
               team: plan.team, rangeStart: plan.rangeStart, rangeEnd: plan.rangeEnd,
               resultJson: plan.resultJson, stale: false, legacyTwoPerson: false,
               generatedAt: plan.generatedAt
@@ -3994,23 +4020,52 @@
           return buildCrews(best);
         }
 
-        function generateRoster() {
-          var team = state.rosterTeam;
+        // opts 可指定 team／rangeStart／rangeEnd／absences 試算其他已保存編更；
+        // fromIso＋prefixResults＋seedCounts 用嚟「受影響日之前保留、之後重編」：
+        // 之前嘅結果原封不動帶入，次數由之前嘅安排起計，淨係由 fromIso 起重新 solver。
+        function generateRoster(opts) {
+          opts = opts || {};
+          var team = opts.team || state.rosterTeam;
+          var rangeStart = opts.rangeStart || state.rangeStart;
+          var rangeEnd = opts.rangeEnd || state.rangeEnd;
+          var absenceList = opts.absences || state.absences;
+          var fromIso = opts.fromIso || rangeStart;
+          if (diffDays(fromIso, rangeStart) > 0) fromIso = rangeStart;
           var members = sortedMembers(teamMembers(team));
-          var baseline = midBaseline(team, state.rangeStart, state.rangeEnd);
+          var baseline = midBaseline(team, rangeStart, rangeEnd);
           var counts = {};
           members.forEach(function (m) {
             var base = baseline[m.id] || 0;
+            var seed = opts.seedCounts && opts.seedCounts[m.id];
             counts[m.id] = {
-              lead: 0, driver: 0, follower: 0, twoLead: 0,
-              mid: base, midBaseline: base, midRange: 0, prevMid: 0,
-              total: 0, unassigned: 0, absentDays: 0
+              lead: seed ? seed.lead || 0 : 0,
+              driver: seed ? seed.driver || 0 : 0,
+              follower: seed ? seed.follower || 0 : 0,
+              twoLead: seed ? seed.twoLead || 0 : 0,
+              mid: base + (seed ? seed.midRange || 0 : 0),
+              midBaseline: base,
+              midRange: seed ? seed.midRange || 0 : 0,
+              prevMid: 0,
+              total: seed ? seed.total || 0 : 0,
+              unassigned: seed ? seed.unassigned || 0 : 0,
+              absentDays: seed ? seed.absentDays || 0 : 0
             };
           });
-          var results = [];
+          var results = opts.prefixResults ? opts.prefixResults.slice() : [];
           var summary = { shifts: 0, crews: 0, twoPerson: 0, rspOk: 0, midDays: 0, warningDays: 0 };
-          var cur = state.rangeStart;
-          while (diffDays(cur, state.rangeEnd) >= 0) {
+          results.forEach(function (r) {
+            if (r.rest) return;
+            summary.shifts++;
+            summary.crews += r.crews.length;
+            summary.twoPerson += r.crews.filter(function (c) { return c.twoPerson; }).length;
+            if (r.crews.some(function (c) { return c.isRsp && crewRspCount(c) >= 2; })) summary.rspOk++;
+            if (r.isSecond && r.crews.some(function (c) {
+              return c.isMid && !c.twoPerson && !!c.follower;
+            })) summary.midDays++;
+            if (r.warnings && r.warnings.length) summary.warningDays++;
+          });
+          var cur = fromIso;
+          while (diffDays(cur, rangeEnd) >= 0) {
             var td = teamDay(team, cur);
             if (!td.working) {
               results.push({ iso: cur, td: td, rest: true, crews: [], absent: [], unassigned: [], warnings: [] });
@@ -4019,7 +4074,7 @@
             }
             summary.shifts++;
             var absentMap = {};
-            state.absences.forEach(function (a) {
+            absenceList.forEach(function (a) {
               if (diffDays(a.start, cur) >= 0 && diffDays(cur, a.end) >= 0 && memberById(a.memberId) &&
                   memberById(a.memberId).team === team) {
                 if (!absentMap[a.memberId]) absentMap[a.memberId] = [];
@@ -4047,11 +4102,14 @@
             var prevMidIds = [];
             if (isSecond) {
               var prevSecondIso = adjacentSecondDay(team, cur, -1);
-              if (prevSecondIso && diffDays(state.rangeStart, prevSecondIso) >= 0) {
-                // 上一次中更如果有手動更改版，自動編今次要避開手動版嘅人
+              if (prevSecondIso && diffDays(rangeStart, prevSecondIso) >= 0) {
+                // 上一次中更如果有手動更改版，自動編今次要避開手動版嘅人；
+                // 缺席重編試算會忽略受影響日及之後嘅舊手動版（確認後會被重編取代）
                 var manualPrev = state.manualPlans[
-                  team + '|' + state.rangeStart + '|' + state.rangeEnd];
-                var manualPrevDay = manualPrev && manualPrev.days
+                  team + '|' + rangeStart + '|' + rangeEnd];
+                var manualPrevDay = manualPrev && manualPrev.days &&
+                    !(opts.ignoreManualFrom &&
+                      diffDays(opts.ignoreManualFrom, prevSecondIso) >= 0)
                   ? manualPrev.days[prevSecondIso] : null;
                 if (manualPrevDay) {
                   prevMidIds = [];
@@ -4330,7 +4388,7 @@
             cur = addDays(cur, 1);
           }
           return {
-            team: team, rangeStart: state.rangeStart, rangeEnd: state.rangeEnd,
+            team: team, rangeStart: rangeStart, rangeEnd: rangeEnd,
             members: members, counts: counts, results: results, summary: summary
           };
         }
@@ -4526,16 +4584,24 @@
           }
           return gen;
         }
-        function applyManualAndFinalize(gen) {
+        function applyManualAndFinalize(gen, manualBeforeIso) {
           var plan = state.manualPlans[manualKey(gen.team, gen.rangeStart, gen.rangeEnd)] || null;
           gen.manualDays = 0;
           gen.autoRearrangedDays = 0;
           gen.results.forEach(function (r) {
             if (r.rest) return;
+            var savedAutoRearranged = !!r.autoRearranged;
             r.manual = false;
             r.autoRearranged = false;
             var md = plan && plan.days ? plan.days[r.iso] : null;
-            if (!md) return;
+            if (md && manualBeforeIso && diffDays(manualBeforeIso, r.iso) >= 0) md = null;
+            if (!md) {
+              if (savedAutoRearranged) {
+                r.autoRearranged = true;
+                gen.autoRearrangedDays++;
+              }
+              return;
+            }
             r.manual = true;
             r.autoRearranged = !!md.autoRearranged;
             gen.manualDays++;
@@ -4799,7 +4865,8 @@
               unassigned: (Array.isArray(day.standby) ? day.standby : [])
                 .map(personOf).filter(Boolean),
               warnings: warnings,
-              savedManual: !!day.manual
+              savedManual: !!day.manual,
+              autoRearranged: !!day.autoRearranged
             });
             cur = addDays(cur, 1);
           }
@@ -5361,6 +5428,610 @@
           if (e.key === 'Escape' && !$('midRearrangeModal').hidden) cancelMidRearrange();
         });
 
+        // ---------- 編更後缺席更改：預覽確認自動重編受影響日及之後 ----------
+        // 編完更（有已保存編更或者手動更改版）之後先新增／修改／刪除缺席，
+        // 例如之後先知隊員某段日子上堂或者放假：如果缺席日子影響已保存編更，
+        // 先試算受影響嗰日同之後嘅更（之前嘅編更原封不動保留，次數由之前
+        // 安排起計），用返自動編更同一套規則：三人車優先、二人車盡量減少、
+        // 主管隊員優先次序、EMA 主管、司機資歷、RSP crew、中更三人 crew、
+        // 中更主管盡量唔用 Ambm、避免連續兩次中更（包括跨 cycle）、互相排斥。
+        // 試算結果彈預覽俾用戶揀：確認保存缺席並自動重編、只保存缺席唔重編，
+        // 或者取消今次缺席更改。確認重編會取代受影響日及之後嘅手動更改版
+        // （預覽會講明邊幾日），嗰幾日標示「自動重排」，保存嗰份編更，
+        // 每人崗位／中更統計同中更累積即時按新結果更新（同一日取代唔重複累加）。
+        // 只保存唔重編嗰陣，編更結果上面會提示缺席同已保存編更唔一致，
+        // 之後可以撳提示按鈕再預覽重編受影響日及之後。
+        function absenceEntryText(a) {
+          if (!a) return '（無）';
+          var m = memberById(a.memberId);
+          return (m ? m.name : '隊員') + ' ' + a.type + ' ' + fmtDate(a.start, true) +
+            (a.start !== a.end ? ' 至 ' + fmtDate(a.end, true) : '');
+        }
+        function absenceChangeText(change) {
+          if (change.action === 'add') return '加缺席：' + absenceEntryText(change.newAbsence);
+          if (change.action === 'delete') return '刪除缺席：' + absenceEntryText(change.oldAbsence);
+          if (change.action === 'sync') return '按現有缺席記錄同步已保存編更';
+          return '更新缺席：' + absenceEntryText(change.oldAbsence) + ' → ' +
+            absenceEntryText(change.newAbsence);
+        }
+        function dayCrewsText(r) {
+          if (!r || !r.crews.length) return '（無 crew）';
+          return r.crews.map(function (c, idx) {
+            return 'Crew ' + (idx + 1) +
+              (c.twoPerson ? '（二人車）' : '') +
+              (c.isRsp ? '（RSP crew）' : '') +
+              (c.isMid ? '（中更）' : '') + '：' + crewRoleText(c, r.iso);
+          }).join('；');
+        }
+        function dayAbsentText(r) {
+          return r && r.absent.length
+            ? r.absent.map(function (a) {
+                return a.member.name + '（' + a.types.join('／') + '）';
+              }).join('、')
+            : '無';
+        }
+        function dayStandbyText(r) {
+          return r && r.unassigned.length
+            ? r.unassigned.map(function (m) { return m.name; }).join('、') : '無';
+        }
+        function absentSignatureOfList(absent) {
+          var map = {};
+          (absent || []).forEach(function (a) {
+            map[a.member.id] = a.types.slice().sort().join('/');
+          });
+          return Object.keys(map).sort(function (x, y) { return x - y; }).map(function (id) {
+            return id + ':' + map[id];
+          }).join('|');
+        }
+        function expectedAbsentSignature(gen, r) {
+          var map = {};
+          state.absences.forEach(function (a) {
+            if (diffDays(a.start, r.iso) < 0 || diffDays(r.iso, a.end) < 0) return;
+            var m = memberById(a.memberId);
+            if (!m || m.team !== gen.team) return;
+            if (!map[m.id]) map[m.id] = [];
+            if (map[m.id].indexOf(a.type) === -1) map[m.id].push(a.type);
+          });
+          gen.members.forEach(function (m) {
+            if (!m.leaveCode || m.leaveCode !== r.td.code) return;
+            if (!map[m.id]) map[m.id] = [];
+            var label = '更假編號 ' + m.leaveCode;
+            var plainIdx = map[m.id].indexOf('更假');
+            if (plainIdx >= 0) map[m.id][plainIdx] = label;
+            else if (map[m.id].indexOf(label) === -1) map[m.id].unshift(label);
+          });
+          return Object.keys(map).sort(function (x, y) { return x - y; }).map(function (id) {
+            return id + ':' + map[id].slice().sort().join('/');
+          }).join('|');
+        }
+        function absenceMismatchInfo(gen) {
+          if (!gen || !gen.fromSavedPlan) return null;
+          var days = [];
+          gen.results.forEach(function (r) {
+            if (r.rest) return;
+            if (expectedAbsentSignature(gen, r) !== absentSignatureOfList(r.absent)) {
+              days.push(r.iso);
+            }
+          });
+          return days.length ? { days: days, earliest: days[0] } : null;
+        }
+        function renderAbsenceSyncBar(gen) {
+          var bar = $('absenceSyncBar');
+          if (!bar) return;
+          var info = gen ? absenceMismatchInfo(gen) : null;
+          if (!info) { bar.innerHTML = ''; return; }
+          bar.innerHTML = '<div class="warn-box" style="margin-top:10px">' +
+            '留意：現有缺席記錄同呢份已保存編更唔一致（共 ' + info.days.length +
+            ' 個出勤日，最早 ' + fmtDate(info.earliest, true) +
+            '），可能係編更後加咗上堂／放假等缺席但揀咗唔重編，嗰啲日子嘅 crew ' +
+            '可能仲編咗缺席隊員。可以按現有缺席自動重編受影響日及之後，之前嘅編更保留；' +
+            '撳下面會先彈預覽確認，唔會即刻改。' +
+            '<div class="crew-actions"><button type="button" class="btn small-btn primary" ' +
+            'id="absenceSyncBtn">按現有缺席自動重編受影響日及之後</button></div></div>';
+        }
+        function countsFromResults(members, results) {
+          var counts = {};
+          members.forEach(function (m) {
+            counts[m.id] = {
+              lead: 0, driver: 0, follower: 0, twoLead: 0,
+              mid: 0, midBaseline: 0, midRange: 0, prevMid: 0,
+              total: 0, unassigned: 0, absentDays: 0
+            };
+          });
+          results.forEach(function (r) {
+            if (r.rest) return;
+            r.absent.forEach(function (a) {
+              if (counts[a.member.id]) counts[a.member.id].absentDays++;
+            });
+            addCrewsToCounts(counts, r.crews, r.unassigned);
+          });
+          members.forEach(function (m) { counts[m.id].mid = counts[m.id].midRange; });
+          return counts;
+        }
+        function daySignature(r) {
+          return JSON.stringify({
+            crews: r.crews.map(function (c) {
+              return [c.lead ? c.lead.id : null, c.driver ? c.driver.id : null,
+                c.follower ? c.follower.id : null, !!c.twoPerson, !!c.isRsp, !!c.isMid];
+            }),
+            standby: r.unassigned.map(function (m) { return m.id; }),
+            absent: absentSignatureOfList(r.absent)
+          });
+        }
+        function planAffectedFrom(entry, change) {
+          var candidate = null;
+          (change.intervals || []).forEach(function (iv) {
+            if (diffDays(iv.start, entry.rangeEnd) < 0 ||
+                diffDays(entry.rangeStart, iv.end) < 0) return;
+            var from = diffDays(iv.start, entry.rangeStart) > 0
+              ? entry.rangeStart : iv.start;
+            if (!candidate || diffDays(from, candidate) > 0) candidate = from;
+          });
+          return candidate;
+        }
+        function buildAbsenceRearrangeProposals(change) {
+          var entries = [];
+          var seenKeys = {};
+          (state.savedPlans || []).forEach(function (plan) {
+            if (plan.team !== change.team) return;
+            if (isClearedRange(plan.team, plan.rangeStart, plan.rangeEnd)) return;
+            var entry = {
+              team: plan.team, rangeStart: plan.rangeStart, rangeEnd: plan.rangeEnd,
+              savedPlan: plan, manualOnly: false
+            };
+            entry.affectedFrom = planAffectedFrom(entry, change);
+            if (!entry.affectedFrom) return;
+            if (change.onlyPlanKey &&
+                savedPlanKey(entry.team, entry.rangeStart, entry.rangeEnd) !==
+                  change.onlyPlanKey) return;
+            seenKeys[savedPlanKey(entry.team, entry.rangeStart, entry.rangeEnd)] = true;
+            entries.push(entry);
+          });
+          Object.keys(state.manualPlans || {}).forEach(function (key) {
+            if (seenKeys[key] || (state.clearedPlans || {})[key]) return;
+            var plan = state.manualPlans[key];
+            if (!plan || plan.team !== change.team) return;
+            var entry = {
+              team: plan.team, rangeStart: plan.rangeStart, rangeEnd: plan.rangeEnd,
+              savedPlan: null, manualOnly: true
+            };
+            entry.affectedFrom = planAffectedFrom(entry, change);
+            if (!entry.affectedFrom) return;
+            if (change.onlyPlanKey && key !== change.onlyPlanKey) return;
+            entries.push(entry);
+          });
+          // 目前顯示緊但未保存嘅編更（例如有警告未自動保存）都當已編好嘅更表：
+          // 缺席影響目前範圍一樣先預覽確認重編受影響日及之後，之前保留。
+          var currentKey = savedPlanKey(state.rosterTeam, state.rangeStart, state.rangeEnd);
+          if (change.team === state.rosterTeam && lastRoster &&
+              lastRoster.team === state.rosterTeam &&
+              lastRoster.rangeStart === state.rangeStart &&
+              lastRoster.rangeEnd === state.rangeEnd &&
+              lastRoster.summary && lastRoster.summary.shifts > 0 &&
+              !currentClearedPlan() &&
+              !entries.some(function (entry) {
+                return savedPlanKey(entry.team, entry.rangeStart, entry.rangeEnd) ===
+                  currentKey;
+              })) {
+            var currentEntry = {
+              team: state.rosterTeam, rangeStart: state.rangeStart,
+              rangeEnd: state.rangeEnd, savedPlan: null, manualOnly: false,
+              currentUnsaved: true
+            };
+            currentEntry.affectedFrom = planAffectedFrom(currentEntry, change);
+            if (currentEntry.affectedFrom &&
+                (!change.onlyPlanKey || change.onlyPlanKey === currentKey)) {
+              entries.push(currentEntry);
+            }
+          }
+          entries.sort(function (a, b) {
+            return diffDays(a.rangeStart, b.rangeStart) ||
+              diffDays(a.rangeEnd, b.rangeEnd);
+          });
+          // 先按現有保存狀態砌每份舊編更，之後逐份試算；試算期間暫時將
+          // 已試算嗰份嘅新中更寫入記憶體，令下一份（例如下一個 cycle）
+          // 嘅累積同避連續中更跟到新結果，試算完即刻還原，預覽確認前
+          // 唔會寫入本機儲存。
+          var prelims = entries.map(function (entry) {
+            var oldGen = null;
+            if (entry.savedPlan) {
+              oldGen = genFromSavedPlan(entry.savedPlan);
+              if (oldGen) finalizeSavedGen(oldGen);
+            }
+            if (!oldGen) {
+              oldGen = applyManualAndFinalize(generateRoster({
+                team: entry.team, rangeStart: entry.rangeStart,
+                rangeEnd: entry.rangeEnd, absences: state.absences
+              }));
+            }
+            return { entry: entry, oldGen: oldGen };
+          });
+          var snapshot = {
+            savedPlans: cloneJsonValue(state.savedPlans || []),
+            manualPlans: cloneJsonValue(state.manualPlans || {}),
+            midLedger: cloneJsonValue(state.midLedger || {})
+          };
+          var proposals = [];
+          try {
+            prelims.forEach(function (prelim) {
+              var entry = prelim.entry;
+              var oldGen = prelim.oldGen;
+              var affectedFrom = entry.affectedFrom;
+              var prefix = oldGen.results.filter(function (r) {
+                return diffDays(r.iso, affectedFrom) > 0;
+              }).map(function (r) {
+                var copy = {};
+                Object.keys(r).forEach(function (k) { copy[k] = r[k]; });
+                copy.crews = r.crews.slice();
+                copy.absent = r.absent.slice();
+                copy.unassigned = r.unassigned.slice();
+                copy.warnings = (r.warnings || []).slice();
+                return copy;
+              });
+              var seedCounts = countsFromResults(oldGen.members, prefix);
+              var newGen = generateRoster({
+                team: entry.team, rangeStart: entry.rangeStart,
+                rangeEnd: entry.rangeEnd, absences: change.nextAbsences,
+                fromIso: affectedFrom, prefixResults: prefix,
+                seedCounts: seedCounts, ignoreManualFrom: affectedFrom
+              });
+              applyManualAndFinalize(newGen, affectedFrom);
+              newGen.results.forEach(function (r) {
+                if (r.rest || !r.savedManual || r.manual) return;
+                if (diffDays(r.iso, affectedFrom) <= 0) return;
+                r.manual = true;
+                newGen.manualDays++;
+                r.warnings = validateRosterDay(newGen, r);
+              });
+              addConsecutiveMidWarnings(newGen);
+              newGen.fromSavedPlan = !!entry.savedPlan;
+              var oldByIso = {};
+              oldGen.results.forEach(function (r) { oldByIso[r.iso] = r; });
+              var changed = [];
+              var manualOverwritten = [];
+              newGen.results.forEach(function (r) {
+                if (r.rest || diffDays(affectedFrom, r.iso) < 0) return;
+                var old = oldByIso[r.iso];
+                if (!old) return;
+                var wasManual = !!(old.manual || old.autoRearranged);
+                if (wasManual) manualOverwritten.push(r.iso);
+                if (daySignature(old) !== daySignature(r) || wasManual) {
+                  changed.push({ iso: r.iso, oldDay: old, newDay: r, wasManual: wasManual });
+                  if (!r.autoRearranged) {
+                    r.autoRearranged = true;
+                    newGen.autoRearrangedDays++;
+                  }
+                }
+              });
+              var statFields = [
+                ['lead', '主管'], ['driver', '司機'], ['twoLead', '二人車主管'],
+                ['follower', '隨員'], ['midRange', '中更（今次範圍）'],
+                ['mid', '中更累積'], ['unassigned', '未編'], ['total', '總次數'],
+                ['absentDays', '缺席更數']
+              ];
+              var statsDelta = newGen.members.map(function (m) {
+                var parts = [];
+                statFields.forEach(function (pair) {
+                  var before = oldGen.counts[m.id] ? oldGen.counts[m.id][pair[0]] || 0 : 0;
+                  var after = newGen.counts[m.id] ? newGen.counts[m.id][pair[0]] || 0 : 0;
+                  if (before !== after) parts.push(pair[1] + ' ' + before + ' → ' + after);
+                });
+                return parts.length ? { member: m, text: parts.join('、') } : null;
+              }).filter(Boolean);
+              var proposal = {
+                team: entry.team, rangeStart: entry.rangeStart,
+                rangeEnd: entry.rangeEnd, affectedFrom: affectedFrom,
+                manualOnly: entry.manualOnly,
+                currentUnsaved: !!entry.currentUnsaved,
+                hasSavedPlan: !!entry.savedPlan,
+                oldGen: oldGen, newGen: newGen,
+                changed: changed, manualOverwritten: manualOverwritten,
+                statsDelta: statsDelta,
+                preservedDays: prefix.filter(function (r) { return !r.rest; }).length,
+                segmentDays: newGen.results.filter(function (r) {
+                  return !r.rest && diffDays(affectedFrom, r.iso) >= 0;
+                }).length
+              };
+              if (changed.length) proposals.push(proposal);
+              // 暫時套用呢份試算結果俾之後嘅編更試算跟新中更（記憶體 only）
+              var key = manualKey(entry.team, entry.rangeStart, entry.rangeEnd);
+              var manualPlan = state.manualPlans[key];
+              if (manualPlan) {
+                Object.keys(manualPlan.days || {}).forEach(function (iso) {
+                  if (diffDays(affectedFrom, iso) >= 0) delete manualPlan.days[iso];
+                });
+                if (!Object.keys(manualPlan.days).length) delete state.manualPlans[key];
+              }
+              newGen.results.forEach(function (r) {
+                var ledgerKey = entry.team + '|' + r.iso;
+                delete state.midLedger[ledgerKey];
+                if (!r.rest && r.isSecond && r.crews.length) {
+                  var midCrew = r.crews.filter(function (c) { return c.isMid; })[0];
+                  if (midCrew) {
+                    state.midLedger[ledgerKey] = crewPeople(midCrew).map(function (m) {
+                      return m.id;
+                    });
+                  }
+                }
+              });
+              var record = currentPlanRecord(state.savedPlans, newGen);
+              if (record) {
+                var idx = -1;
+                state.savedPlans.forEach(function (plan, i) {
+                  if (plan.team === entry.team &&
+                      plan.rangeStart === entry.rangeStart &&
+                      plan.rangeEnd === entry.rangeEnd) idx = i;
+                });
+                var stored = {
+                  id: idx >= 0 ? state.savedPlans[idx].id : record.id,
+                  team: entry.team, rangeStart: entry.rangeStart,
+                  rangeEnd: entry.rangeEnd, resultJson: record.resultJson,
+                  stale: false, legacyTwoPerson: false,
+                  generatedAt: record.generatedAt
+                };
+                if (idx >= 0) state.savedPlans[idx] = stored;
+                else state.savedPlans.push(stored);
+              }
+            });
+          } finally {
+            state.savedPlans = snapshot.savedPlans;
+            state.manualPlans = snapshot.manualPlans;
+            state.midLedger = snapshot.midLedger;
+          }
+          return { proposals: proposals, affectedCount: entries.length };
+        }
+        var pendingAbsenceRearrange = null;
+        function closeAbsenceRearrange() {
+          $('absenceRearrangeModal').hidden = true;
+          pendingAbsenceRearrange = null;
+        }
+        function applyAbsenceChange(change, proposals, mode, opts) {
+          opts = opts || {};
+          state.absences = change.nextAbsences;
+          if (change.action !== 'delete' ||
+              state.editingAbsenceId === (change.oldAbsence && change.oldAbsence.id) ||
+              !state.absences.some(function (a) { return a.id === state.editingAbsenceId; })) {
+            state.editingAbsenceId = null;
+            setAbsenceForm(null);
+          }
+          var changedDays = 0;
+          if (mode === 'only' && opts.fromPreview && proposals && proposals.length) {
+            // 未保存／只有手動版嘅編更無保存快照，揀只保存缺席唔重編嗰陣，
+            // 先將現有編更凍結做已保存快照，之後畫面先至真係保留原編更，
+            // 缺席同快照唔一致會喺編更結果上面提示，之後可以再重編。
+            proposals.forEach(function (proposal) {
+              if (proposal.hasSavedPlan) return;
+              var record = currentPlanRecord(state.savedPlans, proposal.oldGen);
+              if (!record) return;
+              var exists = state.savedPlans.some(function (plan) {
+                return plan.team === proposal.team &&
+                  plan.rangeStart === proposal.rangeStart &&
+                  plan.rangeEnd === proposal.rangeEnd;
+              });
+              if (exists) return;
+              var recordId = record.id;
+              if (state.savedPlans.some(function (plan) { return plan.id === recordId; })) {
+                recordId = state.savedPlans.reduce(function (mx, plan) {
+                  return Math.max(mx, typeof plan.id === 'number' ? plan.id : 0);
+                }, 0) + 1;
+              }
+              state.savedPlans.push({
+                id: recordId, team: proposal.team,
+                rangeStart: proposal.rangeStart, rangeEnd: proposal.rangeEnd,
+                resultJson: record.resultJson, stale: false,
+                legacyTwoPerson: false, generatedAt: record.generatedAt
+              });
+            });
+          }
+          if (mode === 'rearrange' && proposals && proposals.length) {
+            proposals.forEach(function (proposal) {
+              changedDays += proposal.changed.length;
+              var key = manualKey(proposal.team, proposal.rangeStart, proposal.rangeEnd);
+              var manualPlan = state.manualPlans[key];
+              if (manualPlan) {
+                Object.keys(manualPlan.days || {}).forEach(function (iso) {
+                  if (diffDays(proposal.affectedFrom, iso) >= 0) {
+                    delete manualPlan.days[iso];
+                  }
+                });
+                if (Object.keys(manualPlan.days).length) {
+                  manualPlan.editedAt = new Date().toISOString();
+                } else {
+                  delete state.manualPlans[key];
+                }
+              }
+              saveMidFromGen(proposal.newGen);
+            });
+          }
+          saveLocalData();
+          rosterCacheKey = null;
+          rosterCacheGen = null;
+          renderRoster();
+          if (mode === 'rearrange' && proposals && proposals.length) {
+            showToast('已保存缺席更改（' + absenceChangeText(change) +
+              '），並自動重編 ' + proposals.length + ' 份編更受影響日及之後（共 ' +
+              changedDays + ' 日有變，受影響日之前保留唔改）；' +
+              '每人崗位、中更同累積統計已即時更新，同一日取代唔會重複累加。');
+          } else if (opts.fromPreview) {
+            showToast('已只保存缺席更改（' + absenceChangeText(change) +
+              '），現有編更唔重編；編更結果上面會有提示，' +
+              '之後可以撳提示按鈕再預覽重編受影響日及之後。');
+          } else if (opts.trialFailed) {
+            showToast('已保存缺席更改（' + absenceChangeText(change) +
+              '），但自動重編試算失敗，現有編更未重編；' +
+              '編更結果上面會有提示，可以之後再試重編受影響日及之後。');
+          } else if (opts.affectedCount) {
+            showToast('已保存缺席更改（' + absenceChangeText(change) +
+              '）；受影響嘅已保存編更日子編排無變，唔使重編。');
+          } else if (change.action === 'delete') {
+            showToast('已刪除缺席：' + absenceEntryText(change.oldAbsence) +
+              '，編更結果已即時重編。');
+          } else {
+            showToast('已' + (change.action === 'edit' ? '更新' : '加') + '缺席：' +
+              absenceEntryText(change.newAbsence) + '，嗰啲日子唔會編更，結果已即時重編。');
+          }
+        }
+        function openAbsenceRearrangePreview(change, proposals) {
+          var html = '<p class="muted">' + esc(absenceChangeText(change)) +
+            '。呢個缺席更改影響已保存編更，確認後會自動重新編受影響嗰日同之後嘅更，' +
+            '受影響日之前嘅編更保留唔改；重編用返全部規則：三人車優先、二人車盡量減少、' +
+            '主管跟隊員優先次序再公平輪流、EMA 主管、司機資歷、RSP crew、' +
+            '中更必須三人 crew、中更主管盡量唔用 Ambm、避免連續兩次中更（包括跨 cycle）、' +
+            '互相排斥隊員唔同一 crew。統計同中更累積會按重編結果更新。</p>';
+          proposals.forEach(function (proposal) {
+            html += '<div class="rearrange-stats"><strong>' + proposal.team + ' 隊 · ' +
+              fmtDate(proposal.rangeStart) + ' 至 ' + fmtDate(proposal.rangeEnd) +
+              (proposal.manualOnly ? '（手動更改版）'
+                : proposal.currentUnsaved ? '（目前未保存編更）' : '（已保存編更）') +
+              '</strong>' +
+              '<p class="rearrange-line">由 ' + fmtDate(proposal.affectedFrom, true) +
+              ' 起重編之後 ' + proposal.segmentDays + ' 個出勤日，其中 ' +
+              proposal.changed.length + ' 日有變；之前 ' + proposal.preservedDays +
+              ' 個出勤日保留唔改。</p>';
+            if (proposal.manualOverwritten.length) {
+              html += '<p class="rearrange-line" style="color:var(--warn-ink);font-weight:700">' +
+                '留意：受影響日及之後有 ' + proposal.manualOverwritten.length +
+                ' 日原本係手動更改／自動重排版（' +
+                proposal.manualOverwritten.map(function (iso) {
+                  return fmtDate(iso);
+                }).join('、') +
+                '），確認重編會取代嗰幾日嘅手動版；唔想取代就揀「只保存缺席，唔重編」。</p>';
+            }
+            html += '</div><div class="rearrange-list">';
+            proposal.changed.forEach(function (entry) {
+              html += '<div class="rearrange-day"><h4>' + fmtDate(entry.iso, true) +
+                ' · ' + entry.newDay.td.code + ' ' + entry.newDay.td.type +
+                (entry.newDay.isSecond ? ' · 中更日' : '') + ' · 會改</h4>' +
+                '<p class="rearrange-line"><span class="k">原編更：</span>' +
+                esc(dayCrewsText(entry.oldDay)) + '</p>' +
+                '<p class="rearrange-line"><span class="k">重編後：</span>' +
+                esc(dayCrewsText(entry.newDay)) + '</p>';
+              if (dayAbsentText(entry.oldDay) !== dayAbsentText(entry.newDay)) {
+                html += '<p class="rearrange-line"><span class="k">缺席：</span>' +
+                  esc(dayAbsentText(entry.oldDay)) + ' → ' +
+                  esc(dayAbsentText(entry.newDay)) + '</p>';
+              }
+              if (dayStandbyText(entry.oldDay) !== dayStandbyText(entry.newDay)) {
+                html += '<p class="rearrange-line"><span class="k">後備：</span>' +
+                  esc(dayStandbyText(entry.oldDay)) + ' → ' +
+                  esc(dayStandbyText(entry.newDay)) + '</p>';
+              }
+              if (entry.newDay.warnings.length) {
+                html += '<p class="rearrange-line" style="color:var(--warn-ink)">' +
+                  '<span class="k">重編後警告：</span>' +
+                  esc(entry.newDay.warnings.join(' ')) + '</p>';
+              }
+              html += '</div>';
+            });
+            html += '</div>';
+            if (proposal.statsDelta.length) {
+              html += '<div class="rearrange-stats"><strong>每人統計變化（' +
+                proposal.team + ' 隊呢個範圍）</strong>' +
+                proposal.statsDelta.map(function (d) {
+                  return '<p class="rearrange-line">' + esc(d.member.name) + '：' +
+                    esc(d.text) + '</p>';
+                }).join('') + '</div>';
+            }
+            if (proposal.newGen.summary.warningDays) {
+              html += '<p class="muted small" style="margin-top:10px">重編後呢份編更共有 ' +
+                proposal.newGen.summary.warningDays +
+                ' 日有警告（見上面每日起重編後警告同編更結果）；' +
+                '確認即係接受呢個重編結果並保存，統計同中更累積會照更新。</p>';
+            }
+          });
+          html += '<p class="muted small" style="margin-top:12px">' +
+            '揀「確認保存＋自動重編」會一齊保存缺席更改同重編結果；' +
+            '揀「只保存缺席，唔重編」就淨係保存缺席，現有編更唔改' +
+            '（之後可以喺編更結果提示再重編）；揀「取消」就連缺席更改都唔保存。</p>';
+          $('absenceRearrangeBody').innerHTML = html;
+          $('absenceRearrangeTitle').textContent = change.action === 'sync'
+            ? '按現有缺席自動重編受影響日及之後？'
+            : '缺席更改：自動重編受影響日及之後？';
+          $('absenceRearrangeOnlyBtn').textContent =
+            change.action === 'add' ? '只加缺席，唔重編'
+            : change.action === 'edit' ? '只保存修改，唔重編'
+            : change.action === 'delete' ? '只刪除缺席，唔重編'
+            : '唔重編，保留現有編更';
+          $('absenceRearrangeCancelBtn').textContent = change.action === 'sync'
+            ? '取消' : '取消今次缺席更改';
+          pendingAbsenceRearrange = { change: change, proposals: proposals };
+          $('absenceRearrangeModal').hidden = false;
+          $('absenceRearrangeCancelBtn').focus();
+        }
+        function handleAbsenceChange(change) {
+          var built = null;
+          try {
+            built = buildAbsenceRearrangeProposals(change);
+          } catch (err) {
+            built = null;
+          }
+          if (built && built.proposals.length) {
+            openAbsenceRearrangePreview(change, built.proposals);
+            return;
+          }
+          if (change.action === 'sync') {
+            showToast(built
+              ? '現有缺席同已保存編更已經一致，唔使重編。'
+              : '自動重編試算失敗，現有編更未改動，請再試或者還原自動編更成個範圍。');
+            return;
+          }
+          applyAbsenceChange(change, null, 'only', {
+            affectedCount: built ? built.affectedCount : 0,
+            trialFailed: !built
+          });
+        }
+        $('absenceRearrangeConfirmBtn').addEventListener('click', function () {
+          var pending = pendingAbsenceRearrange;
+          if (!pending) return;
+          closeAbsenceRearrange();
+          applyAbsenceChange(pending.change, pending.proposals, 'rearrange', {});
+        });
+        $('absenceRearrangeOnlyBtn').addEventListener('click', function () {
+          var pending = pendingAbsenceRearrange;
+          if (!pending) return;
+          closeAbsenceRearrange();
+          if (pending.change.action === 'sync') {
+            showToast('已保留現有編更，唔重編；之後想重編可以再撳編更結果上面嘅提示。');
+            return;
+          }
+          applyAbsenceChange(pending.change, pending.proposals, 'only',
+            { fromPreview: true });
+        });
+        function cancelAbsenceRearrange() {
+          var pending = pendingAbsenceRearrange;
+          if (!pending) return;
+          closeAbsenceRearrange();
+          showToast(pending.change.action === 'sync'
+            ? '已取消重編，現有編更無改動。'
+            : '已取消今次缺席更改，缺席記錄同現有編更都無改動。');
+        }
+        $('absenceRearrangeCancelBtn').addEventListener('click', cancelAbsenceRearrange);
+        $('absenceRearrangeModal').addEventListener('click', function (e) {
+          if (e.target === $('absenceRearrangeModal')) cancelAbsenceRearrange();
+        });
+        document.addEventListener('keydown', function (e) {
+          if (e.key === 'Escape' && !$('absenceRearrangeModal').hidden) {
+            cancelAbsenceRearrange();
+          }
+        });
+        $('absenceSyncBar').addEventListener('click', function (e) {
+          if (!e.target.closest('#absenceSyncBtn') || !lastRoster) return;
+          var info = absenceMismatchInfo(lastRoster);
+          if (!info) {
+            showToast('現有缺席同已保存編更已經一致，唔使重編。');
+            renderAbsenceSyncBar(lastRoster);
+            return;
+          }
+          handleAbsenceChange({
+            action: 'sync', team: lastRoster.team,
+            oldAbsence: null, newAbsence: null,
+            nextAbsences: state.absences.slice(),
+            intervals: [{ start: info.earliest, end: lastRoster.rangeEnd }],
+            onlyPlanKey: savedPlanKey(
+              lastRoster.team, lastRoster.rangeStart, lastRoster.rangeEnd)
+          });
+        });
+
         function crewMemberLine(role, m, iso) {
           if (!m) {
             return '<div class="crew-row"><span class="crew-role">' + role + '</span>' +
@@ -5602,6 +6273,7 @@
             $('midSaveStatus').textContent = savedEmpty.days
               ? team + ' 隊本機已保存 ' + savedEmpty.days + ' 日中更記錄；加返隊員後，累積次數會繼續做公平依據。'
               : '';
+            renderAbsenceSyncBar(null);
             renderStorageStatus();
             return;
           }
@@ -5616,6 +6288,7 @@
               ' 日，太長喇。請喺上面日期範圍揀返 366 日以內嘅範圍（例如 50 日 cycle），先可以編更。</div>';
             $('rosterStats').innerHTML = '<p class="empty-note">範圍太長，未有統計。</p>';
             $('midSaveStatus').textContent = '範圍太長，今次結果唔會保存到中更累積。';
+            renderAbsenceSyncBar(null);
             renderStorageStatus();
             return;
           }
@@ -5657,13 +6330,15 @@
               '</tbody></table></div>' +
               '<p class="footnote">今次編更已清除，所以今次範圍中更係 0；中更累積總數係其他 cycle／其他範圍保留落嚟嘅次數，' +
               '重新編更時中更次數少嘅人優先。</p>';
+            renderAbsenceSyncBar(null);
             renderStorageStatus();
             return;
           }
 
           var baselineNow = midBaseline(team, state.rangeStart, state.rangeEnd);
           // 目前隊伍+範圍有已保存編更（包括舊 cycle）就載入保存版本查看／手動更改，
-          // 唔會因為切 cycle、改名單或者缺席就自動重編覆寫嗰份；未保存嘅範圍先即時自動編更。
+          // 唔會因為切 cycle 或者改名單就自動重編覆寫嗰份；缺席更改影響已保存編更
+          // 會先彈預覽，確認先重編受影響日及之後；未保存嘅範圍先即時自動編更。
           var savedPlanNow = findSavedPlan(team, state.rangeStart, state.rangeEnd);
           var cacheKey = JSON.stringify([team, state.rangeStart, state.rangeEnd,
             state.members, state.exclusions, state.absences, baselineNow, state.manualPlans,
@@ -5680,6 +6355,7 @@
             rosterCacheGen = gen;
           }
           lastRoster = gen;
+          renderAbsenceSyncBar(gen);
           // 無警告先自動保存今次中更到累積，避免輸入途中嘅半成品覆寫已保存記錄；
           // 有警告就等用戶確認後撳「重新計算中更統計」先保存。
           // 載入已保存編更純粹查看唔保存唔覆寫；手動更改咗嗰份先保存，而且只更新嗰份
@@ -5710,9 +6386,12 @@
               ? '呢個範圍有 ' + gen.manualDays + ' 日係手動更改版' +
                 (gen.autoRearrangedDays
                   ? '（其中 ' + gen.autoRearrangedDays +
-                    ' 日係手動改中更後自動重排之後中更）' : '') +
+                    ' 日係自動重排）' : '') +
                 '，已保存喺本機，每人崗位次數、中更同統計已按手動／重排版自動更新。'
-              : '') +
+              : (gen.autoRearrangedDays
+                ? '呢個範圍有 ' + gen.autoRearrangedDays +
+                  ' 日係缺席更改後自動重編嘅自動重排版，已保存喺本機，統計已按重編版更新。'
+                : '')) +
             (autoSaved
               ? (gen.fromSavedPlan
                 ? '手動更改已保存到呢一份編更，呢段日期嘅中更已更新到累積（同一日取代，唔會重複累加），其他 cycle 唔受影響。'
@@ -5755,7 +6434,7 @@
                 '<h3>' + fmtDate(r.iso, true) + '</h3>' +
                 '<span class="code">' + r.td.code + '</span><span class="muted small">' + r.td.type + '</span>' +
                 (r.isSecond ? '<span class="tag mid">中更日</span>' : '') +
-                (r.manual
+                (r.manual || r.autoRearranged
                   ? '<span class="tag manual">' +
                     (r.autoRearranged ? '自動重排' : '手動更改') + '</span>'
                   : '') +
@@ -5889,7 +6568,8 @@
               return;
             }
             lines.push(fmtDate(r.iso, true) + ' ' + r.td.code + ' · ' + r.td.type +
-              (r.isSecond ? '（中更日）' : '') + (r.manual ? '（手動更改）' : ''));
+              (r.isSecond ? '（中更日）' : '') +
+              (r.autoRearranged ? '（自動重排）' : (r.manual ? '（手動更改）' : '')));
             r.crews.forEach(function (c, idx) {
               lines.push('  Crew ' + (idx + 1) +
                 (c.twoPerson ? ' [二人車]' : '') +
@@ -6266,7 +6946,8 @@
             }
             var dayTags = [];
             if (r.isSecond) dayTags.push('中更日');
-            if (r.manual) dayTags.push('手動更改');
+            if (r.autoRearranged) dayTags.push('自動重排');
+            else if (r.manual) dayTags.push('手動更改');
             if (r.warnings.length) dayTags.push('警告 ' + r.warnings.length + ' 項');
             var dayTitle = fmtDate(r.iso, true) + '　' + r.td.code + ' · ' + r.td.type;
             addBlock(98, function (ctx, x, y) {
@@ -7149,28 +7830,34 @@
             showToast(err);
             return;
           }
-          var wasEditing = !!state.editingAbsenceId;
           var prevAbsence = state.absences.filter(function (a) {
             return a.id === state.editingAbsenceId;
-          })[0];
+          })[0] || null;
+          if (prevAbsence && prevAbsence.memberId === memberId &&
+              prevAbsence.type === type && prevAbsence.start === start &&
+              prevAbsence.end === end) {
+            state.editingAbsenceId = null;
+            setAbsenceForm(null);
+            showToast('呢段缺席無改動，編更無變。');
+            return;
+          }
           var entry = {
             id: state.editingAbsenceId || absenceSeq++,
             memberId: memberId, type: type, start: start, end: end,
             note: prevAbsence && prevAbsence.note ? prevAbsence.note : ''
           };
-          if (state.editingAbsenceId) {
-            state.absences = state.absences.map(function (a) { return a.id === entry.id ? entry : a; });
-            state.editingAbsenceId = null;
-          } else {
-            state.absences.push(entry);
-          }
-          setAbsenceForm(null);
-          saveLocalData();
-          renderRoster();
-          var days = diffDays(start, end) + 1;
-          showToast('已' + (wasEditing ? '更新' : '加') + '缺席：' + member.name + ' ' + type + ' ' +
-            fmtDate(start) + (days > 1 ? ' 至 ' + fmtDate(end) : '') +
-            '，嗰啲日子唔會編更，結果已即時重編。');
+          var nextAbsences = prevAbsence
+            ? state.absences.map(function (a) { return a.id === entry.id ? entry : a; })
+            : state.absences.concat([entry]);
+          var intervals = [{ start: entry.start, end: entry.end }];
+          if (prevAbsence) intervals.push({ start: prevAbsence.start, end: prevAbsence.end });
+          // 編更後先加／改缺席影響已保存編更嗰陣，handleAbsenceChange 會先彈
+          // 預覽確認自動重編受影響日及之後；無影響就即時保存同重編未保存範圍。
+          handleAbsenceChange({
+            action: prevAbsence ? 'edit' : 'add', team: state.rosterTeam,
+            oldAbsence: prevAbsence, newAbsence: entry,
+            nextAbsences: nextAbsences, intervals: intervals
+          });
         });
         $('absenceCancelEditBtn').addEventListener('click', function () {
           state.editingAbsenceId = null;
@@ -7192,13 +7879,14 @@
             var d = state.absences.filter(function (x) {
               return x.id === +delBtn.getAttribute('data-delete-absence');
             })[0];
-            state.absences = state.absences.filter(function (x) { return x.id !== d.id; });
-            if (state.editingAbsenceId === d.id) { state.editingAbsenceId = null; setAbsenceForm(null); }
-            saveLocalData();
-            renderRoster();
+            if (!d) return;
             var dm = memberById(d.memberId);
-            showToast('已刪除缺席：' + (dm ? dm.name + ' ' : '') + d.type + ' ' + fmtDate(d.start) +
-              (d.start !== d.end ? ' 至 ' + fmtDate(d.end) : '') + '，編更結果已即時重編。');
+            handleAbsenceChange({
+              action: 'delete', team: dm ? dm.team : state.rosterTeam,
+              oldAbsence: d, newAbsence: null,
+              nextAbsences: state.absences.filter(function (x) { return x.id !== d.id; }),
+              intervals: [{ start: d.start, end: d.end }]
+            });
           }
         });
 
@@ -7281,6 +7969,7 @@
             });
             return {
               date: r.iso, code: r.td.code, shiftType: r.td.type, manual: !!r.manual,
+              autoRearranged: !!r.autoRearranged,
               availableCount: gen.members.length - r.absent.length,
               crews: r.crews.map(function (c) {
                 var people = crewPeople(c);
